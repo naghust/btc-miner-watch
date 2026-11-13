@@ -18,6 +18,7 @@ import { blockSubsidy, fetchMarket } from './market';
 import { pollStatus } from './poller';
 import { paybackDe, retornoMedido } from './payback';
 import { getSettings, minerConfig, minerCost, syncMiners } from './settings';
+import { costPolicyAt, revenueShareCost } from './revenueShare';
 import type { Alert, FleetTotals, MediaDesdeInicio, MinerView, OverviewPayload, Settings } from './types';
 import { lerGrafico, lerMaquinas, modosAtivos, poolPrincipal, poolsAtivas, poolsDisponiveis, rotuloFonte } from './pools';
 import { diasFechados, janelaDeReceita } from './pools/modo';
@@ -120,6 +121,7 @@ export async function buildOverview(): Promise<OverviewPayload> {
 
   const settings: Settings = syncMiners(workers.map((w) => ({ worker: w.name, hashing: w.h10m > 0 })));
   const now = Date.now();
+  const currentPolicy = costPolicyAt(settings, now);
 
   const avg24 = avgHashrateByWorker(24);
   const sparks = recentSparklines(6, 15);
@@ -177,8 +179,6 @@ export async function buildOverview(): Promise<OverviewPayload> {
 
     const energy = minerCost(settings, cfg, market.usdBrl);
     const kwhDay = energy.kwhDay;
-    const costDayBrl = energy.dayBrl + fixedDailyPerMiner;
-    const costDayUsd = market.usdBrl > 0 ? costDayBrl / market.usdBrl : energy.dayUsd;
 
     // Lucro e payback sao projecao, nao leitura do instante: valem o ritmo das
     // ultimas 24 horas com a maquina produzindo. A media de 1 hora carrega uma
@@ -191,6 +191,12 @@ export async function buildOverview(): Promise<OverviewPayload> {
     const revenueDayBtc = btcPerThDay * (isOffline ? 0 : ritmo);
     const revenueDayBrl = revenueDayBtc * market.btcBrl;
     const revenueDayUsd = revenueDayBtc * market.btcUsd;
+
+    const shareBrl = energy.mode === 'revenueShare' ? revenueShareCost(revenueDayBrl, currentPolicy.revenueSharePct) : 0;
+    const shareUsd = energy.mode === 'revenueShare' ? revenueShareCost(revenueDayUsd, currentPolicy.revenueSharePct) : 0;
+    const extraFixedBrl = energy.mode === 'revenueShare' ? 0 : fixedDailyPerMiner;
+    const costDayBrl = energy.dayBrl + shareBrl + extraFixedBrl;
+    const costDayUsd = energy.dayUsd + shareUsd + (market.usdBrl > 0 ? extraFixedBrl / market.usdBrl : 0);
 
     const profitDayBrl = revenueDayBrl - costDayBrl;
     const profitDayUsd = revenueDayUsd - costDayUsd;
@@ -251,7 +257,8 @@ export async function buildOverview(): Promise<OverviewPayload> {
   // hora para se limpar depois de uma queda e inflaria o J/TH sem motivo.
   const fleetRef = miners.reduce((s, m) => s + m.hashrateRef, 0);
 
-  // Contrato fechado e cobrado mesmo com a maquina parada; tarifa por kWh, nao.
+  // Contrato fechado e cobrado mesmo com a maquina parada. Tarifa e participacao
+  // so existem quando ha consumo ou receita, respectivamente.
   const costDayBrl = miners.reduce(
     (s, m) => s + (m.costMode === 'fixedUsd' || m.status !== 'offline' ? m.costDayBrl : 0),
     0,
@@ -437,9 +444,15 @@ export async function buildOverview(): Promise<OverviewPayload> {
 
   // Meses ja faturados usam a conta real; o resto segue o contrato configurado.
   const janela = days.slice(0, 45).reverse();
-  const custoDoDia = dailyCostResolver(janela, costDayBrl, market.btcBrl);
+  const custoDoDia = dailyCostResolver(janela, costDayBrl, market.btcBrl, {
+    btcUsd: market.btcUsd,
+    revenueSharePctForDate: (date) => {
+      const policy = costPolicyAt(settings, date);
+      return policy.mode === 'revenueShare' ? policy.revenueSharePct : null;
+    },
+  });
   const revenueHistory = janela.map((d) => {
-    const c = custoDoDia(d.date);
+    const c = custoDoDia(d.date, d.total);
     return {
       date: d.date,
       btc: d.total,

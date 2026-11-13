@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { RevenueChart } from '@/components/Charts';
 import { EnergyBills } from '@/components/EnergyBills';
 import { KeyValue, Meter, Panel, Stat } from '@/components/ui';
@@ -19,6 +20,12 @@ interface Day {
   costSats: number;
   /** true quando veio da conta paga do mes */
   costReal: boolean;
+  energyCostBrl: number;
+  energyCostReal: boolean;
+  fixedCostBrl: number;
+  sharedCostBrl: number;
+  sharedCostSats: number;
+  sharedCostReal: boolean;
 }
 interface Payment {
   id: number;
@@ -32,8 +39,12 @@ interface Payment {
 const diaCurto = (dia: string): string => dia.slice(8, 10) + '/' + dia.slice(5, 7);
 
 export default function WalletPage() {
-  const { data, error } = useWallet();
+  const { data, error, mutate } = useWallet();
   const { data: overview } = useOverview();
+  const [shareDate, setShareDate] = useState('');
+  const [shareBtc, setShareBtc] = useState('');
+  const [shareSaving, setShareSaving] = useState(false);
+  const [shareMessage, setShareMessage] = useState('');
 
   if (error) return <Panel title="Erro"><p className="text-crit text-sm">{String(error.message)}</p></Panel>;
   if (!data) return <p className="dim caret py-8">CARREGANDO CARTEIRA</p>;
@@ -55,11 +66,19 @@ export default function WalletPage() {
   const closed = diasFechados(days, janelaDeReceita(modos), new Date().toLocaleDateString('sv-SE'));
   const avgBtc = closed.length ? closed.reduce((s, d) => s + d.total, 0) / closed.length : 0;
 
-  const ultimos30 = days.slice(0, 30);
-  const btc30 = ultimos30.reduce((s, d) => s + d.total, 0);
+  const currentUnclosed = data.currentUnclosed?.total ?? 0;
+  // Se ha receita do dia em andamento, ela ocupa um dos 30 dias da janela.
+  const ultimos30 = days.slice(0, currentUnclosed > 0 ? 29 : 30);
+  const btc30 = ultimos30.reduce((s, d) => s + d.total, 0) + currentUnclosed;
   // Custo dos ultimos 30 dias somando o real onde ele existe.
   const cost30Brl = ultimos30.reduce((s, d) => s + d.costBrl, 0);
-  const diasReais = ultimos30.filter((d) => d.costReal).length;
+  const energy30Brl = ultimos30.reduce((s, d) => s + d.energyCostBrl, 0);
+  const fixed30Brl = ultimos30.reduce((s, d) => s + d.fixedCostBrl, 0);
+  const shared30Brl = ultimos30.reduce((s, d) => s + d.sharedCostBrl, 0)
+    + (data.currentUnclosed?.sharedCostBrl ?? 0);
+  const sharedRealDays = ultimos30.filter((d) => d.sharedCostSats > 0 && d.sharedCostReal).length;
+  const sharedEstimatedDays = ultimos30.filter((d) => d.sharedCostSats > 0 && !d.sharedCostReal).length
+    + (data.currentUnclosed?.sharedCostBrl > 0 ? 1 : 0);
   const totalPaid = pays.reduce((s, p) => s + p.amount, 0);
 
   const history = days
@@ -83,6 +102,42 @@ export default function WalletPage() {
   ];
 
   const ppsShare = data.summary && data.summary.total > 0 ? data.summary.pps / data.summary.total : 0;
+
+  const saveSharedCost = async () => {
+    const btc = Number(shareBtc.replace(',', '.'));
+    if (!shareDate || !Number.isFinite(btc) || btc < 0) {
+      setShareMessage('INFORME DATA E VALOR BTC VALIDOS');
+      return;
+    }
+    setShareSaving(true);
+    setShareMessage('');
+    try {
+      const res = await fetch('/api/wallet', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: shareDate, sats: Math.round(btc * 1e8) }),
+      });
+      if (!res.ok) throw new Error((await res.json()).error ?? 'falha ao gravar');
+      await mutate();
+      setShareMessage('VALOR EFETIVO GRAVADO');
+      setShareBtc('');
+    } catch (e) {
+      setShareMessage(`ERRO: ${(e as Error).message}`);
+    } finally {
+      setShareSaving(false);
+    }
+  };
+
+  const deleteSharedCost = async () => {
+    if (!shareDate) return setShareMessage('INFORME A DATA');
+    setShareSaving(true);
+    const res = await fetch(`/api/wallet?date=${encodeURIComponent(shareDate)}`, { method: 'DELETE' });
+    if (res.ok) {
+      await mutate();
+      setShareMessage('LANCAMENTO REMOVIDO; O DIA VOLTOU A SER ESTIMADO');
+    } else setShareMessage(`ERRO: ${(await res.json()).error ?? 'falha ao remover'}`);
+    setShareSaving(false);
+  };
 
   return (
     <div className="space-y-4">
@@ -133,30 +188,43 @@ export default function WalletPage() {
 
         <Panel title="Ultimos 30 dias">
           <Stat label="Minerado" value={fmtBtc(btc30, 6)} sub={fmtMoney(btc30 * price, cur, true)} size="lg" />
+          {currentUnclosed > 0 && (
+            <div className="mt-1 text-[0.6rem] dimmer">
+              inclui {fmtBtc(currentUnclosed, 8)} do dia atual em andamento
+            </div>
+          )}
           <div className="mt-2 space-y-0.5">
+            <KeyValue k="Energia" v={fmtMoney(toCur(energy30Brl), cur, true)} />
+            <KeyValue k="Custo fixo" v={fmtMoney(toCur(fixed30Brl), cur, true)} />
             <KeyValue
-              k={
-                diasReais === ultimos30.length && diasReais > 0
-                  ? 'Energia (real)'
-                  : diasReais > 0
-                    ? 'Energia (real + estimada)'
-                    : 'Energia (estimada)'
-              }
-              v={fmtMoney(toCur(cost30Brl), cur, true)}
+              k="Custo compartilhado"
+              v={fmtMoney(toCur(shared30Brl), cur, true)}
+              hint={`${sharedRealDays} dia(s) efetivos · ${sharedEstimatedDays} estimado(s) em 50%`}
             />
             <KeyValue
               k="Lucro liquido"
               v={fmtMoney(btc30 * price - toCur(cost30Brl), cur, true)}
               tone={btc30 * price - toCur(cost30Brl) < 0 ? 'crit' : undefined}
             />
-            <KeyValue
-              k="Dias com registro"
-              v={
-                diasReais > 0 && diasReais < ultimos30.length
-                  ? `${ultimos30.length} · ${diasReais} com conta paga`
-                  : String(ultimos30.length)
-              }
-            />
+            <KeyValue k="Dias com receita" v={String(ultimos30.length)} />
+          </div>
+          <div className="mt-3 border-t border-phos/15 pt-2">
+            <div className="panel-title">Lancar compartilhamento efetivo</div>
+            <div className="mt-1 grid grid-cols-2 gap-2">
+              <input type="date" value={shareDate} onChange={(e) => setShareDate(e.target.value)} />
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="BTC transferido"
+                value={shareBtc}
+                onChange={(e) => setShareBtc(e.target.value)}
+              />
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button className="term-btn !py-1" onClick={saveSharedCost} disabled={shareSaving}>gravar</button>
+              <button className="term-btn !py-1" onClick={deleteSharedCost} disabled={shareSaving}>remover dia</button>
+            </div>
+            {shareMessage && <div className={`mt-1 text-[0.6rem] ${shareMessage.startsWith('ERRO') ? 'text-crit' : 'hot'}`}>{shareMessage}</div>}
           </div>
         </Panel>
 
@@ -202,16 +270,16 @@ export default function WalletPage() {
         </p>
       </Panel>
 
-      <Panel title="Receita diaria x custo de energia" right={`${history.length} dias`}>
+      <Panel title="Receita diaria x custos da fazenda" right={`${history.length} dias`}>
         {history.length > 1 ? (
           <RevenueChart data={history} currency={cur} height={280} />
         ) : (
           <p className="dim text-xs">Sem historico suficiente.</p>
         )}
         <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-[0.62rem] dimmer">
-          <span>█ receita paga pela pool</span>
-          <span>▓ energia da conta paga do mes, rateada pelos dias</span>
-          <span>░ energia estimada pelo contrato</span>
+          <span>█ receita minerada</span>
+          <span>▓ custo efetivamente pago</span>
+          <span>░ custo estimado</span>
           <span>— lucro liquido</span>
         </div>
       </Panel>
@@ -226,7 +294,7 @@ export default function WalletPage() {
                 <th>PPS</th>
                 <th>PPLNS</th>
                 <th>Em {cur}</th>
-                <th>Energia</th>
+                <th>Custo da fazenda</th>
                 <th>Lucro</th>
               </tr>
             </thead>

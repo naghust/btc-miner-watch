@@ -91,7 +91,7 @@ interface BillView {
   minedManual: number | null;
   invoiceUsd: number | null;
   invoiceSats: number | null;
-  costSource: 'pago' | 'faturado' | 'estimado' | 'nenhum';
+  costSource: 'pago' | 'faturado' | 'estimado' | 'participacao' | 'misto' | 'nenhum';
   costSats: number;
   cashSats: number;
   creditAppliedUsd: number | null;
@@ -1730,7 +1730,11 @@ export function EnergyBills({
               const est = b.estimate;
               const pago = b.costSource === 'pago';
               const faturado = b.costSource === 'faturado';
-              const usandoEstimativa = !pago && b.costSats > 0;
+              // Participacao e custo misto nao possuem a estimativa mensal de
+              // energia. So acessamos `estimate` quando a fonte realmente e
+              // uma fatura ou uma estimativa do contrato de energia.
+              const usandoEstimativa =
+                faturado || (b.costSource === 'estimado' && est !== null);
               const custoSats = b.costSats;
               const sobra = b.minedSats > 0 && custoSats > 0 ? b.minedSats - custoSats : null;
               const consumo = b.minedSats > 0 && custoSats > 0 ? (custoSats / b.minedSats) * 100 : null;
@@ -1963,30 +1967,29 @@ export function EnergyBills({
 
       <div className="mt-3 space-y-1 border-t border-phos/15 pt-2 text-[0.62rem] dimmer">
         <p>
-          A energia e paga adiantada, entao o que parou numa competencia so e abatido na fatura da seguinte: a linha{' '}
-          <span className="hot">abatido aqui</span> veio do mes anterior, e a linha{' '}
-          <span className="dim">a abater</span> vai para o proximo. As duas convivem na mesma competencia sem se
-          anularem.{' '}
-          O credito que <span className="dim">medimos</span> e apenas referencia para conferir a fatura — quem altera
-          o custo da competencia e o que o cobrador de fato concedeu, informado no campo Abatido nesta fatura.
+          A energia e paga adiantada. Por isso, <span className="hot">abatido aqui</span> identifica um credito recebido
+          nesta fatura, referente a uma competencia anterior; <span className="dim">a abater</span> identifica o credito
+          medido nesta competencia e esperado numa fatura futura. A medicao serve para conferencia. O custo historico
+          so e corrigido pelo valor efetivamente concedido, informado em Abatido nesta fatura e associado ao mes de origem.
         </p>
         <p>
           O botao <span className="dim">extrato</span>, na coluna Acoes de cada mes, monta um documento pronto para
           fotografar ou copiar e enviar ao cobrador.
         </p>
         <p>
-          <span className="dim">Competencia</span> e o mes em que a energia foi consumida, nao o mes em que a fatura
-          foi paga — use a data do pagamento para registrar isso.
+          <span className="dim">Competencia</span> e o mes ao qual o consumo pertence, independentemente da data em
+          que a fatura foi paga. Use Data do pagamento para registrar quando os satoshis efetivamente sairam.
         </p>
         <p>
-          A producao vem do <span className="dim">historico diario</span> da pool, que so guarda cerca de 30 dias.
-          Para meses mais antigos usamos a soma dos <span className="dim">pagamentos</span> recebidos naquele mes.
-          Se nenhuma das duas cobrir, preencha o campo Minerado a mao.
+          A producao vem do <span className="dim">historico diario</span> coletado da pool. A pool oferece uma janela
+          limitada, mas o app preserva localmente os dias ja coletados. Para periodos anteriores ao inicio da coleta,
+          usamos os <span className="dim">pagamentos</span> recebidos no mes; se eles nao representarem corretamente a
+          producao, preencha Minerado a mao.
         </p>
         <p>
-          Os valores com <span className="dim">≈</span> sao estimativa: o contrato configurado rateado pelos dias ja
-          decorridos do mes. O valor em satoshis usa o preco do BTC de agora — como o contrato e fechado em dolar, a
-          quantidade final de satoshis so fica definida no momento do pagamento.
+          Os valores com <span className="dim">≈</span> sao estimativas. No mes em andamento, o contrato e proporcional
+          aos dias decorridos; num mes encerrado sem lancamento, vale o contrato mensal completo. A conversao usa o preco
+          atual do BTC; a quantidade definitiva de satoshis so e estabelecida quando o pagamento efetivo e informado.
         </p>
         {mediaBurn !== null && (
           <p>

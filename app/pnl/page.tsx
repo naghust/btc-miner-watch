@@ -101,7 +101,7 @@ export default function PnlPage() {
         </Panel>
         <Panel>
           <Stat
-            label="Energia liquida"
+            label="Custo liquido da fazenda"
             value={`${fmtNum(acc.energia)} sats`}
             sub={
               acc.desconto > 0
@@ -161,7 +161,7 @@ export default function PnlPage() {
       </div>
 
       {/* ---------------------------------------------- graficos */}
-      <Panel title="Minerado x energia por competencia" right="linha = resultado liquido">
+      <Panel title="Minerado x custo por competencia" right="linha = resultado liquido">
         <MonthlyPnlChart data={serie} height={300} />
         <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-[0.62rem] dimmer">
           <span>█ minerado</span>
@@ -187,9 +187,9 @@ export default function PnlPage() {
             <tr>
               <th>Competencia</th>
               <th>Minerado (sats)</th>
-              <th>Energia (sats)</th>
+              <th>Custo (sats)</th>
               <th>Desconto</th>
-              <th>Energia liquida</th>
+              <th>Custo liquido</th>
               <th>Resultado (sats)</th>
               <th>Margem</th>
               <th>US$/kWh</th>

@@ -131,7 +131,7 @@ export default function MinerDetail({ params }: { params: Promise<{ worker: stri
           <div className="mt-2 space-y-0.5">
             <KeyValue
               k="Modelo de custo"
-              v={m.costMode === 'fixedUsd' ? 'valor fechado (USD/mes)' : 'consumo × tarifa'}
+              v={m.costMode === 'revenueShare' ? '50% da receita bruta' : m.costMode === 'fixedUsd' ? 'valor fechado (USD/mes)' : 'consumo × tarifa'}
             />
             <KeyValue k="Potencia configurada" v={`${fmtNum(m.watts)} W`} />
             <KeyValue k="Consumo diario" v={`${m.kwhDay.toFixed(1)} kWh`} />

@@ -1,12 +1,20 @@
 import { NextResponse } from 'next/server';
-import { payments, profitDays } from '@/lib/db';
+import {
+  deleteRevenueSharePayment,
+  payments,
+  profitDays,
+  revenueSharePayments,
+  saveRevenueSharePayment,
+} from '@/lib/db';
 import { dailyCostResolver } from '@/lib/energy';
 import { fetchMarket } from '@/lib/market';
 import { modosAtivos, poolPrincipal, poolsAtivas, poolsConfiguradas, type PoolAccount } from '@/lib/pools';
 import { getSettings, minerCost } from '@/lib/settings';
+import { costPolicyAt, currentUnclosedProfit, resolvedRevenueShareSats } from '@/lib/revenueShare';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+const DAY_RE = /^\d{4}-(0[1-9]|1[0-2])-([0-2]\d|3[01])$/;
 
 /**
  * Quantos registros devolver. O padrao continua o de sempre (90 dias, 60
@@ -58,19 +66,59 @@ export async function GET(req: Request) {
     }
 
     // Custo diario previsto pelo contrato, usado nos meses sem conta lancada.
-    const contractDayBrl =
+    const contractEnergyDayBrl =
       settings.miners
         .filter((m) => m.enabled)
-        .reduce((a, m) => a + minerCost(settings, m, market.usdBrl).dayBrl, 0) +
-      settings.fixedMonthlyCostBrl / 30;
+        .reduce((a, m) => a + minerCost(settings, m, market.usdBrl).dayBrl, 0);
+    const fixedDayBrl = settings.fixedMonthlyCostBrl / 30;
 
-    const custoDoDia = dailyCostResolver(days, contractDayBrl, market.btcBrl);
+    const energyForDay = dailyCostResolver(days, contractEnergyDayBrl, market.btcBrl, {
+      btcUsd: market.btcUsd,
+    });
+    const manualShares = new Map(revenueSharePayments().map((p) => [p.date, p]));
     const daysWithCost = days.map((d) => {
-      const c = custoDoDia(d.date);
-      return { ...d, costBrl: c.costBrl, costSats: c.costSats, costReal: c.real };
+      const policy = costPolicyAt(settings, d.date);
+      const manual = manualShares.get(d.date);
+      // Um lancamento efetivo e a evidencia mais forte da modalidade daquele
+      // dia e prevalece inclusive sobre uma vigencia global cadastrada depois.
+      const sharing = policy.mode === 'revenueShare' || manual !== undefined;
+      const energy = sharing ? { costBrl: 0, costSats: 0, real: false } : energyForDay(d.date, d.total);
+      const fixedCostBrl = sharing ? 0 : fixedDayBrl;
+      const fixedCostSats = market.btcBrl > 0 ? (fixedCostBrl / market.btcBrl) * 1e8 : 0;
+      const sharedCostSats = sharing
+        ? resolvedRevenueShareSats(d.total, policy.revenueSharePct, manual?.sats)
+        : 0;
+      const sharedCostBrl = (sharedCostSats / 1e8) * market.btcBrl;
+      const costBrl = energy.costBrl + fixedCostBrl + sharedCostBrl;
+      const costSats = energy.costSats + fixedCostSats + sharedCostSats;
+      return {
+        ...d,
+        costBrl,
+        costSats,
+        costReal: energy.real || manual !== undefined,
+        energyCostBrl: energy.costBrl,
+        energyCostSats: energy.costSats,
+        energyCostReal: energy.real,
+        fixedCostBrl,
+        fixedCostSats,
+        sharedCostBrl,
+        sharedCostSats,
+        sharedCostReal: manual !== undefined,
+      };
     });
 
     const somados = resumos.filter((r) => r !== null);
+    const summaryTotal = somados.reduce((s, r) => s + r.total, 0);
+    const allClosed = profitDays(3650);
+    const closedTotal = allClosed.reduce((s, d) => s + d.total, 0);
+    // O resumo da pool inclui o dia corrente; o historico diario so publica
+    // competencias fechadas. A diferenca e a receita de hoje ainda em curso.
+    const currentUnclosedBtc = currentUnclosedProfit(summaryTotal, closedTotal);
+    const todayHkt = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+    const currentPolicy = costPolicyAt(settings, todayHkt);
+    const currentSharedCostBtc = currentPolicy.mode === 'revenueShare'
+      ? currentUnclosedBtc * (currentPolicy.revenueSharePct / 100)
+      : 0;
     return NextResponse.json(
       {
         account: {
@@ -94,8 +142,14 @@ export async function GET(req: Request) {
                 solo: somados.reduce((s, r) => s + r.solo, 0),
               }
             : null,
+        currentUnclosed: {
+          date: todayHkt,
+          total: currentUnclosedBtc,
+          sharedCostBrl: currentSharedCostBtc * market.btcBrl,
+          estimated: currentUnclosedBtc > 0,
+        },
         days: daysWithCost,
-        contractDayBrl,
+        contractDayBrl: contractEnergyDayBrl + fixedDayBrl,
         payments: pays,
         market,
         settings,
@@ -108,4 +162,27 @@ export async function GET(req: Request) {
       { status: 502 },
     );
   }
+}
+
+export async function POST(req: Request) {
+  try {
+    const body = (await req.json()) as { date?: string; sats?: number; note?: string };
+    if (!body.date || !DAY_RE.test(body.date)) {
+      return NextResponse.json({ error: 'Data invalida; use YYYY-MM-DD' }, { status: 400 });
+    }
+    if (!Number.isFinite(body.sats) || Number(body.sats) < 0) {
+      return NextResponse.json({ error: 'Valor em satoshis invalido' }, { status: 400 });
+    }
+    saveRevenueSharePayment(body.date, Number(body.sats), body.note ?? '');
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Erro desconhecido' }, { status: 400 });
+  }
+}
+
+export async function DELETE(req: Request) {
+  const date = new URL(req.url).searchParams.get('date') ?? '';
+  if (!DAY_RE.test(date)) return NextResponse.json({ error: 'Data invalida' }, { status: 400 });
+  deleteRevenueSharePayment(date);
+  return NextResponse.json({ ok: true });
 }

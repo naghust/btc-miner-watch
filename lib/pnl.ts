@@ -7,7 +7,7 @@ export const mesLabel = (m: string): string => {
   return `${MESES[Number(mm) - 1]}/${y.slice(2)}`;
 };
 
-export type CostSource = 'pago' | 'faturado' | 'estimado' | 'nenhum';
+export type CostSource = 'pago' | 'faturado' | 'estimado' | 'participacao' | 'misto' | 'nenhum';
 
 export interface BillLike {
   month: string;
@@ -19,6 +19,7 @@ export interface BillLike {
   /** a parcela correspondente ao trecho decorrido do mes */
   costAccruedSats: number;
   costSource: CostSource;
+  participationSats?: number;
   costUsd: number;
   kwhMonth: number;
   usdPerKwh: number | null;
@@ -63,7 +64,10 @@ export function calcularLinhas(bills: BillLike[]): Linha[] {
       // Num mes em curso a fatura ja cobre o mes inteiro; comparar com a
       // receita parcial daria prejuizo onde nao existe.
       const energiaSats = b.costAccruedSats;
-      const descontoSats = b.downtime?.combinedCreditSats ?? 0;
+      // No 50/50 a queda ja reduz a receita e, por consequencia, a parcela da
+      // fazenda. Nao existe fatura de energia sobre a qual aplicar credito.
+      const energyPart = Math.max(0, energiaSats - (b.participationSats ?? 0));
+      const descontoSats = Math.min(energyPart, b.downtime?.combinedCreditSats ?? 0);
       const energiaLiquidaSats = Math.max(0, energiaSats - descontoSats);
       const lucroSats = b.minedSats - energiaLiquidaSats;
       return {
@@ -73,7 +77,7 @@ export function calcularLinhas(bills: BillLike[]): Linha[] {
         energiaSats,
         energiaMesCheioSats: b.costSats,
         energiaFonte: b.costSource,
-        energiaReal: b.costSource === 'pago',
+        energiaReal: b.costSource === 'pago' || b.costSource === 'participacao' || b.costSource === 'misto',
         descontoSats,
         energiaLiquidaSats,
         lucroSats,

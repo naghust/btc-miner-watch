@@ -1,5 +1,6 @@
 import { dailyWorkerWeights, payments, profitDays } from './db';
 import { effectiveCostMode, effectiveTariff, inCourtesy } from './settings';
+import { costPolicyAt, revenueShareCost } from './revenueShare';
 import type { MinerConfig, Settings } from './types';
 
 /**
@@ -62,7 +63,8 @@ function custoDia(
   m: MinerConfig,
   at: number,
 ): { usd: number; brl: number } {
-  if (effectiveCostMode(settings, m) === 'fixedUsd') {
+  if (effectiveCostMode(settings, m, at) === 'revenueShare') return { usd: 0, brl: 0 };
+  if (effectiveCostMode(settings, m, at) === 'fixedUsd') {
     if (inCourtesy(m, at)) return { usd: 0, brl: 0 };
     return { usd: (m.fixedMonthlyUsd ?? settings.fixedMonthlyUsdPerMiner) / 30, brl: 0 };
   }
@@ -144,7 +146,7 @@ let cache: { em: number; chave: string; valor: RetornoMedido } | null = null;
  * daqui depende das regras de custo de la.
  */
 const chaveDe = (s: Settings): string =>
-  JSON.stringify([s.miningStartedAt, s.costModel, s.fixedMonthlyUsdPerMiner, s.tariffBrl, s.tariffSurchargePct, s.miners]);
+  JSON.stringify([s.miningStartedAt, s.costModel, s.costPeriods, s.fixedMonthlyUsdPerMiner, s.tariffBrl, s.tariffSurchargePct, s.miners]);
 
 /**
  * Soma, dia a dia, o que cada maquina rendeu menos o que custou.
@@ -191,7 +193,11 @@ export function retornoMedido(settings: Settings): RetornoMedido {
         doDia && totalPeso > 0 ? (doDia.get(m.worker) ?? 0) / totalPeso : 1 / presentes.length;
       const custo = custoDia(settings, m, meioDia);
       const acc = porWorker.get(m.worker) ?? { sats: 0, custoUsd: 0, custoBrl: 0 };
-      acc.sats += receitaBtc * fracao * 1e8;
+      const receitaSats = receitaBtc * fracao * 1e8;
+      const policy = costPolicyAt(settings, d);
+      acc.sats += effectiveCostMode(settings, m, d) === 'revenueShare'
+        ? receitaSats - revenueShareCost(receitaSats, policy.revenueSharePct)
+        : receitaSats;
       acc.custoUsd += custo.usd;
       acc.custoBrl += custo.brl;
       porWorker.set(m.worker, acc);

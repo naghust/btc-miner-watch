@@ -8,13 +8,21 @@ export type { PoolChoice, PoolId } from './pools/types';
 // ---------------------------------------------------------------- configuracao
 
 /**
- * Como o custo de energia de uma maquina e apurado.
+ * Como o custo operacional de uma maquina e apurado.
  * - `tariff`   consumo medido (W) x tarifa por kWh
  * - `fixedUsd` valor fechado por mes em dolar, independente do consumo
+ * - `revenueShare` percentual da receita bruta entregue a fazenda
  * - `inherit`  segue o modelo global (so existe no nivel da maquina)
  */
-export type CostMode = 'tariff' | 'fixedUsd';
+export type CostMode = 'tariff' | 'fixedUsd' | 'revenueShare';
 export type MinerCostMode = CostMode | 'inherit';
+
+export interface CostPeriod {
+  /** primeiro dia de vigencia, no formato YYYY-MM-DD */
+  from: string;
+  mode: CostMode;
+  revenueSharePct: number;
+}
 
 export interface MinerConfig {
   /** worker_name como aparece na pool */
@@ -67,6 +75,10 @@ export interface Settings {
   ignoredWorkers: string[];
   /** modelo padrao de custo de energia da fazenda */
   costModel: CostMode;
+  /** percentual da receita bruta que pertence a fazenda no modo revenueShare */
+  revenueSharePct: number;
+  /** mudancas de modalidade com a data exata em que passam a valer */
+  costPeriods: CostPeriod[];
   /** custo fechado padrao por maquina, em USD por mes */
   fixedMonthlyUsdPerMiner: number;
   /** tarifa padrao de energia em BRL por kWh */

@@ -1,4 +1,5 @@
 import { energyBills } from './db';
+import { energySatsByCompetence } from './energyCredits';
 
 export interface DailyCost {
   costBrl: number;
@@ -28,16 +29,24 @@ export function dailyCostResolver(
   days: { date: string }[],
   contractDayBrl: number,
   btcBrl: number,
-): (date: string) => DailyCost {
-  const bills = new Map(energyBills().map((b) => [b.month, b.sats]));
+  options: { revenueSharePctForDate?: (date: string) => number | null; btcUsd?: number } = {},
+): (date: string, revenueBtc?: number) => DailyCost {
+  const billRows = energyBills();
+  const bills = energySatsByCompetence(billRows, options.btcUsd);
+  const paidMonths = new Set(billRows.filter((b) => b.sats > 0).map((b) => b.month));
   const contractSats = btcBrl > 0 ? (contractDayBrl / btcBrl) * 1e8 : 0;
 
-  return (date: string): DailyCost => {
+  return (date: string, revenueBtc = 0): DailyCost => {
+    const sharePct = options.revenueSharePctForDate?.(date) ?? null;
+    if (sharePct !== null) {
+      const costSats = Math.max(0, revenueBtc) * 1e8 * (Math.min(100, Math.max(0, sharePct)) / 100);
+      return { costBrl: (costSats / 1e8) * btcBrl, costSats, real: true };
+    }
     const month = date.slice(0, 7);
     const sats = bills.get(month);
 
-    if (sats && sats > 0) {
-      const costSats = sats / diasNoMes(month);
+    if (paidMonths.has(month)) {
+      const costSats = Math.max(0, sats ?? 0) / diasNoMes(month);
       return { costBrl: (costSats / 1e8) * btcBrl, costSats, real: true };
     }
     return { costBrl: contractDayBrl, costSats: contractSats, real: false };

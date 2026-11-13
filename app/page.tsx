@@ -17,6 +17,7 @@ import {
   fmtSats,
 } from '@/lib/format';
 import { janelaDeReceita } from '@/lib/pools/modo';
+import { costPolicyAt } from '@/lib/revenueShare';
 import type { MediaDesdeInicio, MediaJanela } from '@/lib/types';
 
 const RITMO_24H =
@@ -78,6 +79,7 @@ export default function Dashboard() {
   const profitOther = cur === 'BRL' ? t.profitDayUsd : t.profitDayBrl;
   const revenue = cur === 'BRL' ? t.revenueDayBrl : t.revenueDayUsd;
   const cost = cur === 'BRL' ? t.costDayBrl : t.costDayUsd;
+  const shareMode = costPolicyAt(settings, now || data.generatedAt).mode === 'revenueShare';
   const priceNow = cur === 'BRL' ? market.btcBrl : market.btcUsd;
   const change = cur === 'BRL' ? market.change24hBrl : market.change24hUsd;
   const offline = miners.filter((m) => m.status === 'offline').length;
@@ -167,7 +169,11 @@ export default function Dashboard() {
               sub={`${fmtBtc(t.revenueDayBtc)} BTC`}
               hint={RITMO_24H}
             />
-            <Stat label="Energia / dia" value={fmtMoney(cost, cur, true)} sub={`${fmtNum(t.kwhDay, 0)} kWh`} />
+            <Stat
+              label={shareMode ? 'Fazenda / dia' : 'Energia / dia'}
+              value={fmtMoney(cost, cur, true)}
+              sub={shareMode ? '50% da receita bruta' : `${fmtNum(t.kwhDay, 0)} kWh`}
+            />
             <Stat
               label="Lucro / dia"
               value={fmtMoney(profit, cur, true)}
@@ -291,7 +297,7 @@ export default function Dashboard() {
         <div className="grid gap-4 lg:grid-cols-[repeat(4,minmax(0,1fr))_1.4fr]">
           <Stat label="Minerado / dia" value={fmtNum(t.revenueDaySats)} sub="sats" size="lg" />
           <Stat
-            label="Energia / dia"
+            label={shareMode ? 'Fazenda / dia' : 'Energia / dia'}
             value={fmtNum(t.costDaySats)}
             sub={`sats · ${fmtMoney(t.costDayUsd, 'USD')} fixos`}
             size="lg"
@@ -306,7 +312,7 @@ export default function Dashboard() {
           <Stat
             label="Producao consumida"
             value={fmtPct(t.burnPct, 1)}
-            sub="da mineracao vai para a energia"
+            sub={shareMode ? 'da mineracao pertence a fazenda' : 'da mineracao vai para a energia'}
             tone={t.burnPct > 100 ? 'crit' : t.burnPct > 70 ? 'warn' : 'normal'}
             size="lg"
           />
@@ -428,16 +434,16 @@ export default function Dashboard() {
       </Panel>
 
       {/* -------------------------------------------------- receita historica */}
-      <Panel title="Receita diaria x custo de energia" right={`${revenueHistory.length} dias · ${cur}`}>
+      <Panel title="Receita diaria x custos da fazenda" right={`${revenueHistory.length} dias · ${cur}`}>
         {revenueHistory.length > 1 ? (
           <RevenueChart data={revenueHistory} currency={cur} height={260} />
         ) : (
           <p className="dim text-xs">Aguardando o historico de pagamentos da pool.</p>
         )}
         <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-[0.62rem] dimmer">
-          <span>█ receita paga pela pool</span>
-          <span>▓ energia da conta paga do mes</span>
-          <span>░ energia estimada pelo contrato</span>
+          <span>█ receita minerada</span>
+          <span>▓ custo efetivamente pago</span>
+          <span>░ custo estimado</span>
           <span>— lucro liquido</span>
           <span className="ml-auto">
             janela do grafico: {fmtDuration(((now || data.generatedAt) - (chart[0]?.t ?? data.generatedAt)) / 1000)}

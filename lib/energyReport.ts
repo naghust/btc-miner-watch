@@ -31,6 +31,7 @@ import {
   minerMonthlyUsd,
 } from '@/lib/settings';
 import type { Settings } from '@/lib/types';
+import { costPolicyAt } from '@/lib/revenueShare';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
@@ -69,9 +70,11 @@ export interface BillView {
   /** a fatura convertida pela cotacao de agora; flutua ate o pagamento */
   invoiceSats: number | null;
   /** de onde saiu o custo desta competencia, em ordem de firmeza */
-  costSource: 'pago' | 'faturado' | 'estimado' | 'nenhum';
+  costSource: 'pago' | 'faturado' | 'estimado' | 'participacao' | 'misto' | 'nenhum';
   /** custo DA COMPETENCIA: fatura bruta menos o credito gerado neste mes */
   costSats: number;
+  /** parcela do custo que veio do 50/50, para nao receber credito de energia */
+  participationSats: number;
   /** a parcela do custo correspondente ao trecho ja decorrido do mes.
    *  Igual a costSats num mes fechado; e o que da para comparar com a receita
    *  parcial enquanto o mes corre. */
@@ -155,6 +158,7 @@ export async function payload() {
   const bills = energyBills();
   const market = await fetchMarket();
   const settings = getSettings();
+  const dailyProfits = profitDays(3650);
   const now = currentMonth();
 
   // Contrato do mes corrente, ja descontada a cortesia de quem estiver nela.
@@ -176,7 +180,7 @@ export async function payload() {
     return new Map(
       settings.miners
         .filter((x) => x.enabled)
-        .filter((x) => effectiveCostMode(settings, x) === 'fixedUsd')
+        .filter((x) => effectiveCostMode(settings, x, start) === 'fixedUsd')
         .map((x) => [
           x.worker,
           {
@@ -244,7 +248,7 @@ export async function payload() {
     const contratoDoMes = contractedUsdForMonth(settings, bounds.start, bounds.end);
     const est = estimateForMonth(month, contratoDoMes, market.btcUsd, market.usdBrl);
 
-    const costSource: 'pago' | 'faturado' | 'estimado' | 'nenhum' =
+    const invoiceCostSource: 'pago' | 'faturado' | 'estimado' | 'nenhum' =
       satsPaid > 0 ? 'pago' : invoiceSats !== null ? 'faturado' : est ? 'estimado' : 'nenhum';
 
     // CAIXA: o valor que efetivamente sai neste mes, ja liquido do abatimento
@@ -283,7 +287,7 @@ export async function payload() {
     // COMPETENCIA: devolve o abatimento que pertence a outro mes e desconta o
     // que o cobrador de fato concedeu por este — nunca o que nos medimos.
     const granted = grantedByMonth.get(month) ?? { usd: 0, sats: 0 };
-    const costSats = Math.max(0, cashSats + creditAppliedSats - granted.sats);
+    const invoiceCostSats = Math.max(0, cashSats + creditAppliedSats - granted.sats);
     const creditSettled = granted.sats > 0;
 
     // Preco efetivo da energia. O consumo e estimado pela potencia instalada no
@@ -296,8 +300,26 @@ export async function payload() {
     // No mes corrente a fatura ja e do mes inteiro, mas so uma fracao dele
     // aconteceu. Confrontar as duas coisas daria prejuizo onde nao ha.
     const decorrido = Math.min(1, horasDecorridas / ((mEnd - mStart) / 3_600_000));
-    const costAccruedSats = Math.round(costSats * decorrido);
-    const costUsd = invoiceUsd ?? (market.btcUsd > 0 ? (costSats / 1e8) * market.btcUsd : 0);
+    const firstPolicy = costPolicyAt(settings, `${month}-01`);
+    const participationSats = firstPolicy.mode === 'revenueShare'
+      ? Math.round(minedSats * (firstPolicy.revenueSharePct / 100))
+      : Math.round(dailyProfits
+          .filter((d) => d.date.startsWith(month))
+          .reduce((sum, d) => {
+            const p = costPolicyAt(settings, d.date);
+            return sum + (p.mode === 'revenueShare' ? d.total * 1e8 * (p.revenueSharePct / 100) : 0);
+          }, 0));
+    const shareMode = participationSats > 0 || firstPolicy.mode === 'revenueShare';
+    const costSats = invoiceCostSats + participationSats;
+    const costSource = shareMode
+      ? invoiceCostSats > 0 ? 'misto' as const : 'participacao' as const
+      : invoiceCostSource;
+    // A receita do mes corrente ja e parcial; aplicar `decorrido` de novo
+    // reduziria a participacao duas vezes.
+    const costAccruedSats = participationSats + Math.round(invoiceCostSats * decorrido);
+    const costUsd = shareMode
+      ? (market.btcUsd > 0 ? (costSats / 1e8) * market.btcUsd : 0)
+      : (invoiceUsd ?? (market.btcUsd > 0 ? (costSats / 1e8) * market.btcUsd : 0));
     const usdPerKwh = kwhMonth > 0 && costUsd > 0 ? costUsd / kwhMonth : null;
 
     return {
@@ -314,6 +336,7 @@ export async function payload() {
       invoiceSats,
       costSource,
       costSats,
+      participationSats,
       costAccruedSats,
       cashSats,
       creditAppliedUsd,
@@ -773,7 +796,7 @@ function previaProximoMes(
 
   const elegiveis = settings.miners
     .filter((m) => m.enabled)
-    .filter((m) => effectiveCostMode(settings, m) === 'fixedUsd');
+    .filter((m) => effectiveCostMode(settings, m, inicio) === 'fixedUsd');
   if (elegiveis.length === 0) return null;
 
   // Agrupa por valor e por data em que passa a ser cobravel: sem isso o

@@ -96,6 +96,15 @@ export function db(): DatabaseSync {
       updated  INTEGER NOT NULL
     );
 
+    -- Valor efetivamente transferido a fazenda pelo Revenue Sharing em cada dia.
+    -- Na ausencia de linha, o painel usa a participacao configurada como estimativa.
+    CREATE TABLE IF NOT EXISTS revenue_share_payments (
+      date    TEXT PRIMARY KEY,   -- 'YYYY-MM-DD', data da receita compartilhada
+      sats    INTEGER NOT NULL,
+      note    TEXT NOT NULL DEFAULT '',
+      updated INTEGER NOT NULL
+    );
+
     -- Serie de hashrate da conta importada da pool, usada para enxergar quedas
     -- anteriores ao inicio da nossa coleta. 'min' = pontos de 10 minutos.
     CREATE TABLE IF NOT EXISTS pool_chart (
@@ -732,6 +741,34 @@ export function saveEnergyBill(b: EnergyBillInput): void {
 
 export function deleteEnergyBill(month: string): void {
   db().prepare('DELETE FROM energy_bills WHERE month = ?').run(month);
+}
+
+// ------------------------------------------------------ compartilhamento realizado
+
+export interface RevenueSharePayment {
+  date: string;
+  sats: number;
+  note: string;
+  updated: number;
+}
+
+export function revenueSharePayments(): RevenueSharePayment[] {
+  return db()
+    .prepare('SELECT date, sats, note, updated FROM revenue_share_payments ORDER BY date DESC')
+    .all() as unknown as RevenueSharePayment[];
+}
+
+export function saveRevenueSharePayment(date: string, sats: number, note = ''): void {
+  db()
+    .prepare(
+      `INSERT INTO revenue_share_payments (date, sats, note, updated) VALUES (?, ?, ?, ?)
+       ON CONFLICT(date) DO UPDATE SET sats = excluded.sats, note = excluded.note, updated = excluded.updated`,
+    )
+    .run(date, Math.max(0, Math.round(sats)), note.trim(), Date.now());
+}
+
+export function deleteRevenueSharePayment(date: string): void {
+  db().prepare('DELETE FROM revenue_share_payments WHERE date = ?').run(date);
 }
 
 /**

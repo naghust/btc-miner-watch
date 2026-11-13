@@ -5,6 +5,7 @@ import { Gauge, KeyValue, Meter, Panel, Stat } from '@/components/ui';
 import { useNow, useOverview } from '@/lib/client';
 import { fmtBrl, fmtDateTime, fmtDuration, fmtHash, fmtHashHs, fmtMoney, fmtNum, fmtPct } from '@/lib/format';
 import { notaDeBloco } from '@/lib/pools/modo';
+import { costPolicyAt, revenueShareCost } from '@/lib/revenueShare';
 
 export default function NetworkPage() {
   const { data, error } = useOverview();
@@ -23,6 +24,7 @@ export default function NetworkPage() {
   // Com duas pools, vale a explicacao de quem depende do bloco.
   const modoBlocos = data.pools.modos.find((m) => m.dependeDeBloco) ?? data.pools.modos[0] ?? null;
   const ref = now || data.generatedAt;
+  const currentPolicy = costPolicyAt(data.settings, ref);
   const halvingIn = k.halvingDate ? (k.halvingDate - ref) / 1000 : null;
   const retargetIn = k.difficultyRetargetDate ? (k.difficultyRetargetDate - ref) / 1000 : null;
 
@@ -31,7 +33,9 @@ export default function NetworkPage() {
   const simRevenueBtc = t.revenueDayBtc * (100 / diffMult);
   const simRevenueBrl = simRevenueBtc * simPriceBrl;
   // Contratos fechados nao mudam com a tarifa; so o consumo cobrado por kWh muda.
-  const simCostBrl = t.costDayFixedBrl + t.kwhDayTariffed * tariff;
+  const simCostBrl = currentPolicy.mode === 'revenueShare'
+    ? revenueShareCost(simRevenueBrl, currentPolicy.revenueSharePct)
+    : t.costDayFixedBrl + t.kwhDayTariffed * tariff;
   const simProfit = simRevenueBrl - simCostBrl;
   const simMargin = simRevenueBrl > 0 ? (simProfit / simRevenueBrl) * 100 : 0;
   const simBreakeven = simRevenueBtc > 0 ? simCostBrl / simRevenueBtc : 0;
@@ -43,8 +47,10 @@ export default function NetworkPage() {
   // mas em satoshis encolhe quando o bitcoin sobe.
   const simBtcUsd = k.btcUsd * (priceMult / 100);
   const simCostUsd = k.usdBrl > 0 ? simCostBrl / k.usdBrl : 0;
-  const simCostSats = simBtcUsd > 0 ? (simCostUsd / simBtcUsd) * 1e8 : 0;
   const simRevenueSats = simRevenueBtc * 1e8;
+  const simCostSats = currentPolicy.mode === 'revenueShare'
+    ? revenueShareCost(simRevenueSats, currentPolicy.revenueSharePct)
+    : simBtcUsd > 0 ? (simCostUsd / simBtcUsd) * 1e8 : 0;
   const simProfitSats = simRevenueSats - simCostSats;
   const simBurn = simRevenueSats > 0 ? (simCostSats / simRevenueSats) * 100 : 0;
 

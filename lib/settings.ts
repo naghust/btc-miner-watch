@@ -1,8 +1,10 @@
 import { kvGet, kvSet } from './db';
 import type { CostMode, MinerConfig, Settings } from './types';
+import { costPolicyAt } from './revenueShare';
 
 const KEY = 'settings';
 const POOLS_VALIDAS: string[] = ['viabtc', 'antpool', 'ambas'];
+const COST_MODES: CostMode[] = ['tariff', 'fixedUsd', 'revenueShare'];
 
 /**
  * Padroes de partida, ajustaveis na tela de configuracoes.
@@ -20,6 +22,8 @@ export const DEFAULT_SETTINGS: Settings = {
   pool: 'viabtc',
   ignoredWorkers: [],
   costModel: 'tariff',
+  revenueSharePct: 50,
+  costPeriods: [],
   fixedMonthlyUsdPerMiner: 0,
   tariffBrl: 0.85,
   tariffSurchargePct: 0,
@@ -96,7 +100,7 @@ export function minerMonthlyUsd(
 export function contractedUsdForMonth(settings: Settings, monthStart: number, monthEnd: number): number {
   return settings.miners
     .filter((m) => m.enabled)
-    .filter((m) => effectiveCostMode(settings, m) === 'fixedUsd')
+    .filter((m) => effectiveCostMode(settings, m, monthStart) === 'fixedUsd')
     .reduce((a, m) => a + minerMonthlyUsd(settings, m, monthStart, monthEnd), 0);
 }
 
@@ -115,6 +119,20 @@ export function getSettings(): Settings {
     pool: POOLS_VALIDAS.includes(stored.pool as string) ? (stored.pool as Settings['pool']) : DEFAULT_SETTINGS.pool,
     ignoredWorkers: Array.isArray(stored.ignoredWorkers)
       ? stored.ignoredWorkers.map((w) => String(w).trim()).filter(Boolean)
+      : [],
+    costModel: COST_MODES.includes(stored.costModel as CostMode)
+      ? (stored.costModel as CostMode)
+      : DEFAULT_SETTINGS.costModel,
+    revenueSharePct: Math.min(100, Math.max(0, Number(stored.revenueSharePct ?? 50))),
+    costPeriods: Array.isArray(stored.costPeriods)
+      ? stored.costPeriods
+          .filter((p) => /^\d{4}-\d{2}(-\d{2})?$/.test(p.from) && COST_MODES.includes(p.mode))
+          .map((p) => ({
+            ...p,
+            from: p.from.length === 7 ? `${p.from}-01` : p.from,
+            revenueSharePct: Math.min(100, Math.max(0, Number(p.revenueSharePct ?? 50))),
+          }))
+          .sort((a, b) => a.from.localeCompare(b.from))
       : [],
     miners: (stored.miners ?? []).map((m) => ({ ...defaultMiner(m.worker), ...m })),
   };
@@ -177,8 +195,12 @@ export function effectiveTariff(settings: Settings, m: MinerConfig): number {
 }
 
 /** Modelo de custo que vale para a maquina, resolvendo o 'inherit'. */
-export function effectiveCostMode(settings: Settings, m: MinerConfig): CostMode {
-  return m.costMode === 'inherit' ? settings.costModel : m.costMode;
+export function effectiveCostMode(settings: Settings, m: MinerConfig, at: string | number | Date = new Date()): CostMode {
+  const global = costPolicyAt(settings, at).mode;
+  // O saque 50/50 e configurado na conta da pool e necessariamente vale para
+  // toda a fazenda; excecoes por worker so fazem sentido nos modelos de energia.
+  if (global === 'revenueShare') return global;
+  return m.costMode === 'inherit' ? global : m.costMode;
 }
 
 export interface MinerCost {
@@ -199,6 +221,11 @@ export interface MinerCost {
 export function minerCost(settings: Settings, m: MinerConfig, usdBrl: number): MinerCost {
   const kwhDay = (m.watts / 1000) * 24;
   const mode = effectiveCostMode(settings, m);
+
+  // A participacao depende da receita da maquina e e aplicada em metrics.ts.
+  if (mode === 'revenueShare') {
+    return { dayBrl: 0, dayUsd: 0, mode, kwhDay, fixed: false };
+  }
 
   if (mode === 'fixedUsd') {
     // Em cortesia a maquina consome energia mas nao gera custo.

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { KeyValue, Panel, Stat } from '@/components/ui';
 import { useEvents, useNow, useOverview, useSettings } from '@/lib/client';
 import { fmtBrl, fmtDate, fmtDateTime, fmtMoney, fmtNum, fmtUsd } from '@/lib/format';
+import { costPolicyAt } from '@/lib/revenueShare';
 import type { CostMode, MinerConfig, PoolChoice, Settings } from '@/lib/types';
 
 function Field({
@@ -35,12 +36,30 @@ export default function SettingsPage() {
   const [msg, setMsg] = useState('');
   const [testando, setTestando] = useState(false);
   const [testeMsg, setTesteMsg] = useState('');
+  const [costChangeWhen, setCostChangeWhen] = useState<'now' | 'nextMonth'>('now');
 
   const s = draft ?? loaded ?? null;
   if (!s) return <p className="dim caret py-8">CARREGANDO CONFIGURACOES</p>;
   const setS = setDraft;
 
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v });
+
+  const nextDate = new Date(agora);
+  const nextMonth = new Date(nextDate.getFullYear(), nextDate.getMonth() + 1, 1)
+    .toLocaleDateString('sv-SE');
+  const today = new Date(agora).toLocaleDateString('sv-SE');
+  const effectiveFrom = costChangeWhen === 'now' ? today : nextMonth;
+  const currentPolicy = costPolicyAt(s, agora);
+  const scheduledPolicy = s.costPeriods.find((p) => p.from === effectiveFrom) ?? null;
+  const displayPolicy = scheduledPolicy ?? currentPolicy;
+  const displayMode = displayPolicy.mode;
+  const scheduleMode = (mode: CostMode) => setS({
+    ...s,
+    costPeriods: [
+      ...s.costPeriods.filter((p) => p.from !== effectiveFrom),
+      { from: effectiveFrom, mode, revenueSharePct: mode === 'revenueShare' ? 50 : s.revenueSharePct },
+    ].sort((a, b) => a.from.localeCompare(b.from)),
+  });
 
   const setMiner = (worker: string, patch: Partial<MinerConfig>) =>
     setS({ ...s, miners: s.miners.map((m) => (m.worker === worker ? { ...m, ...patch } : m)) });
@@ -87,7 +106,13 @@ export default function SettingsPage() {
 
   /** Custo diario de uma maquina, em BRL, no modelo que valer para ela. */
   const minerCostDayBrl = (m: MinerConfig): number => {
-    const mode: CostMode = m.costMode === 'inherit' ? s.costModel : m.costMode;
+    const mode: CostMode = currentPolicy.mode === 'revenueShare'
+      ? 'revenueShare'
+      : m.costMode === 'inherit' ? currentPolicy.mode : m.costMode;
+    if (mode === 'revenueShare') {
+      const revenue = overview?.miners.find((x) => x.worker === m.worker)?.revenueDayBrl ?? 0;
+      return revenue * (currentPolicy.revenueSharePct / 100);
+    }
     // Em cortesia a maquina roda de graca.
     if (mode === 'fixedUsd' && cortesiaAtiva(m)) return 0;
     if (mode === 'fixedUsd') return ((m.fixedMonthlyUsd ?? s.fixedMonthlyUsdPerMiner) / 30) * usdBrl;
@@ -96,9 +121,10 @@ export default function SettingsPage() {
   };
 
   const energyDay = enabled.reduce((a, m) => a + minerCostDayBrl(m), 0);
-  const costDay = energyDay + s.fixedMonthlyCostBrl / 30;
+  const costDay = energyDay + (currentPolicy.mode === 'revenueShare' ? 0 : s.fixedMonthlyCostBrl / 30);
 
-  const isFixed = (m: MinerConfig) => (m.costMode === 'inherit' ? s.costModel : m.costMode) === 'fixedUsd';
+  const isFixed = (m: MinerConfig) => currentPolicy.mode !== 'revenueShare'
+    && (m.costMode === 'inherit' ? currentPolicy.mode : m.costMode) === 'fixedUsd';
   const fixedMiners = enabled.filter(isFixed);
   const fixedCount = fixedMiners.length;
   /** Soma dos contratos fechados, em USD por mes. */
@@ -194,19 +220,44 @@ export default function SettingsPage() {
 
       {/* ---------------------------------------------------- energia */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <Panel title="Custo de energia" right={s.costModel === 'fixedUsd' ? 'valor fechado' : 'por consumo'}>
+        <Panel
+          title="Modelo de custo da fazenda"
+          right={displayMode === 'revenueShare' ? 'participacao na receita' : displayMode === 'fixedUsd' ? 'valor fechado' : 'por consumo'}
+        >
           <Field
-            label="Modelo de custo padrao"
-            hint="vale para todas as maquinas que estiverem em MODO = global na tabela abaixo"
+            label={`Nova modalidade — vigencia ${effectiveFrom.split('-').reverse().join('/')}`}
+            hint={`Atual: ${currentPolicy.mode === 'revenueShare' ? '50/50 da receita' : currentPolicy.mode === 'fixedUsd' ? 'energia fixa em USD' : 'energia por kWh'}. O histórico anterior à vigência não muda.`}
           >
-            <select value={s.costModel} onChange={(e) => set('costModel', e.target.value as CostMode)}>
+            <div className="mb-2 flex flex-wrap gap-3 text-[0.68rem]">
+              <label className="flex items-center gap-1">
+                <input type="radio" className="!w-auto" checked={costChangeWhen === 'now'} onChange={() => setCostChangeWhen('now')} />
+                aplicar hoje
+              </label>
+              <label className="flex items-center gap-1">
+                <input type="radio" className="!w-auto" checked={costChangeWhen === 'nextMonth'} onChange={() => setCostChangeWhen('nextMonth')} />
+                dia 1º do próximo mês
+              </label>
+            </div>
+            <select value={displayMode} onChange={(e) => scheduleMode(e.target.value as CostMode)}>
               <option value="tariff">Consumo medido × tarifa por kWh</option>
               <option value="fixedUsd">Valor fechado por maquina (USD/mes)</option>
+              <option value="revenueShare">50/50 da receita bruta minerada</option>
             </select>
           </Field>
 
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            {s.costModel === 'fixedUsd' ? (
+            {displayMode === 'revenueShare' ? (
+              <Field label="Participacao da fazenda (%)" hint="percentual sacado diretamente da receita bruta na pool">
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={displayPolicy.revenueSharePct}
+                  disabled
+                />
+              </Field>
+            ) : displayMode === 'fixedUsd' ? (
               <Field
                 label="Custo fechado por maquina (USD/mes)"
                 hint="o que voce paga por maquina, independente do consumo"
@@ -228,15 +279,15 @@ export default function SettingsPage() {
                 />
               </Field>
             )}
-            <Field
-              label={s.costModel === 'fixedUsd' ? 'Tarifa de referencia (BRL/kWh)' : 'Acrescimo (%)'}
+            {displayMode !== 'revenueShare' && <Field
+              label={displayMode === 'fixedUsd' ? 'Tarifa de referencia (BRL/kWh)' : 'Acrescimo (%)'}
               hint={
-                s.costModel === 'fixedUsd'
+                displayMode === 'fixedUsd'
                   ? 'usada apenas pelas maquinas que voce marcar individualmente como tarifa'
                   : 'bandeira tarifaria, ICMS, PIS/COFINS, iluminacao publica'
               }
             >
-              {s.costModel === 'fixedUsd' ? (
+              {displayMode === 'fixedUsd' ? (
                 <input
                   type="number"
                   step="0.001"
@@ -251,15 +302,15 @@ export default function SettingsPage() {
                   onChange={(e) => set('tariffSurchargePct', Number(e.target.value))}
                 />
               )}
-            </Field>
-            <Field label="Custo fixo mensal (BRL)" hint="aluguel do galpao, internet, manutencao — rateado por maquina">
+            </Field>}
+            {displayMode !== 'revenueShare' && <Field label="Custo fixo mensal (BRL)" hint="aluguel do galpao, internet, manutencao — rateado por maquina">
               <input
                 type="number"
                 step="10"
                 value={s.fixedMonthlyCostBrl}
                 onChange={(e) => set('fixedMonthlyCostBrl', Number(e.target.value))}
               />
-            </Field>
+            </Field>}
             <Field label="Moeda principal" hint="usada nos cartoes do painel">
               <select
                 value={s.primaryCurrency}
@@ -272,7 +323,9 @@ export default function SettingsPage() {
           </div>
 
           <div className="mt-3 border-t border-phos/15 pt-2">
-            {s.costModel === 'fixedUsd' ? (
+            {displayMode === 'revenueShare' ? (
+              <KeyValue k="Regra" v={`${displayPolicy.revenueSharePct}% da receita bruta para a fazenda`} />
+            ) : displayMode === 'fixedUsd' ? (
               <KeyValue
                 k="Cambio aplicado"
                 v={usdBrl > 0 ? `USD 1,00 = R$ ${usdBrl.toFixed(3)}` : 'aguardando cotacao'}
@@ -294,7 +347,10 @@ export default function SettingsPage() {
                 />
               </>
             )}
-            <KeyValue k="Energia da fazenda/mes" v={fmtBrl(energyDay * 30, true)} />
+            <KeyValue
+              k={currentPolicy.mode === 'revenueShare' ? 'Participacao estimada/mes' : 'Energia da fazenda/mes'}
+              v={fmtBrl(energyDay * 30, true)}
+            />
             <KeyValue k="Custo por maquina/dia" v={fmtBrl(enabled.length ? costDay / enabled.length : 0)} />
             <KeyValue
               k="Break-even do BTC"
@@ -601,7 +657,9 @@ export default function SettingsPage() {
           </thead>
           <tbody>
             {s.miners.map((m) => {
-              const mode: CostMode = m.costMode === 'inherit' ? s.costModel : m.costMode;
+              const mode: CostMode = currentPolicy.mode === 'revenueShare'
+                ? 'revenueShare'
+                : m.costMode === 'inherit' ? currentPolicy.mode : m.costMode;
               return (
                 <tr key={m.worker}>
                   <td className="dim">{m.worker}</td>
@@ -666,7 +724,7 @@ export default function SettingsPage() {
                       className="!w-[130px] !text-[0.7rem]"
                     >
                       <option value="inherit">
-                        global ({s.costModel === 'fixedUsd' ? 'fixo USD' : 'tarifa'})
+                        global ({currentPolicy.mode === 'revenueShare' ? `${currentPolicy.revenueSharePct}% receita` : currentPolicy.mode === 'fixedUsd' ? 'fixo USD' : 'tarifa'})
                       </option>
                       <option value="fixedUsd">fixo USD/mes</option>
                       <option value="tariff">tarifa por kWh</option>

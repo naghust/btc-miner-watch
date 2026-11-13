@@ -26,6 +26,8 @@ no fim deste documento. Este projeto contorna todas elas com um coletor local.
   individual e break-even
 - **Energia** por tarifa de kWh **ou** contrato fechado em USD, com valor
   distinto por máquina e período de cortesia contado do primeiro hash
+- **Modalidade 50/50**: a fazenda recebe metade da receita bruta em BTC; trocas
+  podem valer imediatamente ou no dia 1º do mês seguinte e preservam o histórico
 - **Indisponibilidade**: detecta quedas, calcula o crédito proporcional e gera
   relatório datado para negociar com o fornecedor
 - **P&L** por competência, em satoshis, com o preço efetivo da energia por kWh

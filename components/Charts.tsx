@@ -107,7 +107,7 @@ export function HashrateChart({
   );
 }
 
-/** Receita diaria x custo de energia, com linha de lucro. */
+/** Receita diaria x custos da fazenda, com linha de lucro. */
 export function RevenueChart({
   data,
   currency,
@@ -150,7 +150,7 @@ export function RevenueChart({
               rows={(d) => [
                 ['Receita', fmt(Number(d.receita))],
                 [
-                  temReal ? (d.real === 1 ? 'Energia (conta paga)' : 'Energia (contrato)') : 'Energia',
+                  temReal ? (d.real === 1 ? 'Custo pago' : 'Custo estimado') : 'Custo da fazenda',
                   fmt(Number(d.custo)),
                 ],
                 ['Lucro', fmt(Number(d.lucro))],
@@ -160,8 +160,8 @@ export function RevenueChart({
           }
         />
         <Bar dataKey="receita" fill="rgb(var(--phos) / 0.55)" isAnimationActive={false} />
-        {/* Barras de custo mais solidas nos meses ja faturados, apagadas quando
-            o valor ainda e a estimativa do contrato. */}
+        {/* Barras de custo mais solidas quando o valor foi efetivamente pago,
+            apagadas quando ainda e uma estimativa. */}
         <Bar dataKey="custo" isAnimationActive={false}>
           {rows.map((r, i) => (
             <Cell key={i} fill={r.real === 1 ? 'rgb(var(--phos) / 0.34)' : 'rgb(var(--phos) / 0.13)'} />
