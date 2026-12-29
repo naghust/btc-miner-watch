@@ -12,6 +12,7 @@ import {
 } from './db';
 import { blocosRecentes, estatisticasDaPool } from './blocks';
 import { dailyCostResolver } from './energy';
+import { corteDaParticipacao, receitaDaPool } from './receitaAcumulada';
 import { isOffline as offline } from './health';
 import { fmtClock, fmtDuration } from './format';
 import { blockSubsidy, fetchMarket } from './market';
@@ -122,6 +123,8 @@ export async function buildOverview(): Promise<OverviewPayload> {
   const settings: Settings = syncMiners(workers.map((w) => ({ worker: w.name, hashing: w.h10m > 0 })));
   const now = Date.now();
   const currentPolicy = costPolicyAt(settings, now);
+  const hoje = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
+  const corte = corteDaParticipacao(settings, hoje);
 
   const avg24 = avgHashrateByWorker(24);
   const sparks = recentSparklines(6, 15);
@@ -329,7 +332,10 @@ export async function buildOverview(): Promise<OverviewPayload> {
     balanceBtc,
     balanceBrl: balanceBtc * market.btcBrl,
     balanceUsd: balanceBtc * market.btcUsd,
-    totalProfitBtc: resumos.reduce((s, r) => s + (r?.total ?? 0), 0),
+    totalProfitBtc: ativas.reduce(
+      (sum, pool, i) => sum + (receitaDaPool(pool.id, resumos[i], contas[i], corte)?.total ?? 0),
+      0,
+    ),
     networkSharePpm: market.networkHashrate ? (fleetHs / market.networkHashrate) * 1e6 : null,
     uptime24h: uptimes.length ? uptimes.reduce((a, b) => a + b, 0) / uptimes.length : null,
   };

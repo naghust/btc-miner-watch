@@ -8,6 +8,7 @@ import {
 } from '@/lib/db';
 import { dailyCostResolver } from '@/lib/energy';
 import { fetchMarket } from '@/lib/market';
+import { corteDaParticipacao, receitaDaPool } from '@/lib/receitaAcumulada';
 import { modosAtivos, poolPrincipal, poolsAtivas, poolsConfiguradas, type PoolAccount } from '@/lib/pools';
 import { getSettings, minerCost } from '@/lib/settings';
 import { costPolicyAt, currentUnclosedProfit, resolvedRevenueShareSats } from '@/lib/revenueShare';
@@ -116,6 +117,12 @@ export async function GET(req: Request) {
     const currentUnclosedBtc = currentUnclosedProfit(summaryTotal, closedTotal);
     const todayHkt = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
     const currentPolicy = costPolicyAt(settings, todayHkt);
+    const corte = corteDaParticipacao(settings, todayHkt);
+    const acumulados = comChave.map((pool, i) => {
+      const conta = contas[i];
+      return receitaDaPool(pool.id, resumos[i], conta instanceof Error ? null : conta, corte);
+    });
+    const antesDoHistorico = acumulados.reduce((s, r) => s + (r?.antesDoHistorico ?? 0), 0);
     const currentSharedCostBtc = currentPolicy.mode === 'revenueShare'
       ? currentUnclosedBtc * (currentPolicy.revenueSharePct / 100)
       : 0;
@@ -134,9 +141,10 @@ export async function GET(req: Request) {
         modos: modosAtivos(settings),
         balances: [{ coin: 'BTC', amount: lidas.reduce((s, c) => s + c.balanceBtc, 0) }],
         summary:
-          somados.length > 0
+          acumulados.some((r) => r !== null)
             ? {
-                total: somados.reduce((s, r) => s + r.total, 0),
+                total: summaryTotal + antesDoHistorico,
+                antesDoHistorico,
                 pps: somados.reduce((s, r) => s + r.pps, 0),
                 pplns: somados.reduce((s, r) => s + r.pplns, 0),
                 solo: somados.reduce((s, r) => s + r.solo, 0),
@@ -150,6 +158,9 @@ export async function GET(req: Request) {
         },
         days: daysWithCost,
         contractDayBrl: contractEnergyDayBrl + fixedDayBrl,
+        projectionCosts: currentPolicy.mode === 'revenueShare'
+          ? { mode: 'revenueShare', dayBrl: 0, sharePct: currentPolicy.revenueSharePct }
+          : { mode: 'energy', dayBrl: contractEnergyDayBrl + fixedDayBrl, sharePct: 0 },
         payments: pays,
         market,
         settings,

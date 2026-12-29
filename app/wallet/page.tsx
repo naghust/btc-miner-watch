@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { RevenueChart } from '@/components/Charts';
 import { EnergyBills } from '@/components/EnergyBills';
 import { KeyValue, Meter, Panel, Stat } from '@/components/ui';
-import { useOverview, useWallet } from '@/lib/client';
+import { useWallet } from '@/lib/client';
 import { fmtBtc, fmtDateTime, fmtMoney, fmtNum, fmtPct, fmtSats } from '@/lib/format';
 import { diasFechados, janelaDeReceita, type ModoPagamento } from '@/lib/pools/modo';
 import { POOL_LABEL, type PoolId } from '@/lib/pools/types';
@@ -40,7 +40,6 @@ const diaCurto = (dia: string): string => dia.slice(8, 10) + '/' + dia.slice(5, 
 
 export default function WalletPage() {
   const { data, error, mutate } = useWallet();
-  const { data: overview } = useOverview();
   const [shareDate, setShareDate] = useState('');
   const [shareBtc, setShareBtc] = useState('');
   const [shareSaving, setShareSaving] = useState(false);
@@ -56,9 +55,7 @@ export default function WalletPage() {
   const pays: Payment[] = data.payments ?? [];
   const btcBalance = (data.balances as { coin: string; amount: number }[]).find((b) => b.coin === 'BTC')?.amount ?? 0;
 
-  // Custo previsto pelo contrato — base das projecoes, que olham para a frente.
-  const dailyCost = data.contractDayBrl ?? overview?.totals.costDayBrl ?? 0;
-  const dailyCostCur = cur === 'BRL' ? dailyCost : dailyCost / (market.usdBrl || 1);
+  const projectionCosts = data.projectionCosts;
   const toCur = (brlValue: number) => (cur === 'BRL' ? brlValue : brlValue / (market.usdBrl || 1));
 
   // Media dos dias fechados: a janela cresce quando a receita depende de bloco.
@@ -101,7 +98,9 @@ export default function WalletPage() {
     { label: 'Ano', btc: avgBtc * 365 },
   ];
 
-  const ppsShare = data.summary && data.summary.total > 0 ? data.summary.pps / data.summary.total : 0;
+  const detalhado = data.summary ? data.summary.pps + data.summary.pplns + data.summary.solo : 0;
+  const ppsShare = detalhado > 0 ? data.summary.pps / detalhado : 0;
+  const antesDoHistorico = data.summary?.antesDoHistorico ?? 0;
 
   const saveSharedCost = async () => {
     const btc = Number(shareBtc.replace(',', '.'));
@@ -182,6 +181,9 @@ export default function WalletPage() {
               <KeyValue k="PPS" v={fmtBtc(data.summary?.pps ?? 0)} />
               <KeyValue k="PPLNS" v={fmtBtc(data.summary?.pplns ?? 0)} />
               <KeyValue k="Solo" v={fmtBtc(data.summary?.solo ?? 0)} />
+              {antesDoHistorico > 0 && (
+                <KeyValue k="Antes do histórico" v={fmtBtc(antesDoHistorico)} />
+              )}
             </div>
           </div>
         </Panel>
@@ -243,26 +245,30 @@ export default function WalletPage() {
 
       <Panel title="Projecao de receita" right={`media dos ultimos ${closed.length} dias fechados`}>
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          {projections.map((p) => {
+          {projectionCosts ? projections.map((p) => {
             const revenue = p.btc * price;
             const costDays = p.label === 'Dia' ? 1 : p.label === 'Semana' ? 7 : p.label === 'Mes' ? 30 : 365;
-            const cost = dailyCostCur * costDays;
+            const sharing = projectionCosts.mode === 'revenueShare';
+            const cost = sharing
+              ? revenue * (projectionCosts.sharePct / 100)
+              : toCur(projectionCosts.dayBrl * costDays);
+            const profit = revenue - cost;
             return (
               <div key={p.label} className="border border-phos/20 p-3">
                 <div className="panel-title">{p.label}</div>
                 <div className="font-display text-2xl hot">{fmtBtc(p.btc, 6)}</div>
                 <div className="mt-1 space-y-0.5">
                   <KeyValue k="Receita" v={fmtMoney(revenue, cur, true)} />
-                  <KeyValue k="Energia" v={fmtMoney(cost, cur, true)} />
+                  <KeyValue k={sharing ? 'Custo compartilhado' : 'Custo da fazenda'} v={fmtMoney(cost, cur, true)} />
                   <KeyValue
                     k="Lucro"
-                    v={fmtMoney(revenue - cost, cur, true)}
-                    tone={revenue - cost < 0 ? 'crit' : undefined}
+                    v={fmtMoney(profit, cur, true)}
+                    tone={profit < 0 ? 'crit' : undefined}
                   />
                 </div>
               </div>
             );
-          })}
+          }) : <p className="dim text-xs">Custos da projeção indisponíveis.</p>}
         </div>
         <p className="mt-2 text-[0.62rem] dimmer">
           Projecao a preco de hoje ({fmtMoney(price, cur, true)}/BTC) e dificuldade atual. Cada ajuste de dificuldade e
