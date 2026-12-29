@@ -1,22 +1,73 @@
-# BTC MINER WATCH
+# BTC Miner Watch
 
-Painel de monitoração para fazendas de mineração Bitcoin nas pools **ViaBTC** e
-**AntPool**, com estética de terminal CRT de fósforo. Desktop e mobile.
+Monitore suas ASICs na **ViaBTC** e na **AntPool** e acompanhe quanto sobra
+da mineração depois dos custos da fazenda. O painel funciona no computador e
+no celular, com valores em BTC, satoshis, reais e dólares.
 
-Acompanha cada máquina individualmente, o custo de energia, a receita paga pela
-pool e o resultado da operação — tudo apurado em satoshis, com leitura em BRL e
-USD pela cotação corrente.
+Este fork de [jvxis/btc-miner-watch](https://github.com/jvxis/btc-miner-watch)
+permite alternar entre energia pré-paga e divisão da produção, registrar os
+repasses diários à fazenda e comparar o rendimento das pools.
 
----
+**[Instalação](#rodando) · [Custos da fazenda](#custos-da-fazenda) · [Carteira](#carteira) · [Pools](#pools) · [Atalhos](#páginas)**
 
-## Por que existe
+## Custos da fazenda
 
-A interface da ViaBTC mostra hashrate e saldo, mas não responde o que importa
-para quem opera: *quanto cada máquina está custando, quanto sobrou depois da
-energia, e a partir de que preço do bitcoin a operação vira prejuízo.*
+Em **Config (F7)**, escolha a modalidade e confira a data de vigência antes de
+salvar. A troca pode valer a partir de hoje ou do primeiro dia do próximo mês.
+Os dias anteriores conservam a regra que estava em vigor.
 
-Além disso, a API da pool tem limitações que só aparecem na prática — descritas
-no fim deste documento. Este projeto contorna todas elas com um coletor local.
+| Modalidade | Como a Carteira calcula o custo diário |
+|---|---|
+| Energia | Usa a tarifa por kWh ou o contrato em USD até o lançamento do pagamento. Depois, rateia o custo corrigido pelos dias do mês de competência. |
+| 50/50 | Usa o repasse registrado para a data ou estima 50% da receita bruta minerada. Energia e custo fixo ficam zerados nesse dia. |
+
+### Como registrar um repasse
+
+1. Em **Carteira (F3) → Últimos 30 dias**, localize **Lançar compartilhamento efetivo**.
+2. Informe a data do repasse e o valor transferido **em BTC**. Clique em **Gravar**.
+3. Para corrigir o valor, grave novamente a mesma data. **Remover dia** devolve o cálculo à modalidade vigente naquela data.
+
+Por exemplo, se a pool creditou 6.922 sats, a estimativa é de 3.461 sats.
+Se a fazenda recebeu 3.450 sats, digite `0,00003450`. A Carteira passa a
+mostrar 3.472 sats de resultado para esse dia, antes da conversão em moeda.
+
+O lançamento registra uma transferência já realizada pela pool. Ele tem
+prioridade sobre a modalidade da data, inclusive quando o valor informado é zero.
+
+### Como registrar energia pré-paga
+
+Em **Carteira → Conta de energia paga em satoshis**, selecione o mês de
+consumo. Registre a fatura líquida em USD e, ao pagar, informe os satoshis
+transferidos e a data do pagamento. Se a fazenda conceder um desconto por
+paralisação, preencha **Abatido nesta fatura** e o mês de origem. Assim, um
+crédito de novembro descontado em dezembro reduz o custo histórico de novembro.
+
+## Carteira
+
+- **Receita acumulada** reúne a produção informada pelas pools. Quando os
+  pagamentos indicam receita anterior ao histórico disponível, a diferença
+  aparece em **Antes do histórico**. Com compartilhamento, a comparação usa
+  os registros anteriores ao primeiro repasse ou início da modalidade.
+- **Últimos 30 dias** inclui a estimativa do dia em andamento quando o resumo
+  da pool supera a soma dos dias registrados. A parcela anterior ao histórico
+  fica fora dessa estimativa.
+- **Projeção de receita** mostra receita, uma linha de custo e lucro para dia,
+  semana, mês e ano. Usa a média dos dias fechados, a cotação atual e a
+  modalidade vigente hoje em todos os horizontes.
+- **Receita diária x custos da fazenda** mostra os custos confirmados em barras
+  mais opacas e as estimativas em barras mais transparentes. A linha acompanha
+  o lucro líquido. Os equivalentes em BRL e USD variam com a cotação atual.
+
+## Pools
+
+Em **Pools (F6)**, compare o que cada pool pagou com o rendimento esperado
+para o hashrate entregue, considerando a dificuldade e a recompensa média dos
+blocos de cada dia. A comparação ajuda a avaliar períodos em que a quantidade
+de máquinas ou as condições da rede mudaram.
+
+O coletor registra o hashrate por pool. A comparação pode levar tempo para
+aparecer em instalações recentes. Nos dias de migração, uma parcela inferior
+a 1% da receita diária é tratada como saldo residual da pool anterior.
 
 ## Recursos
 
@@ -61,15 +112,21 @@ Requer **Node 24+** — usa o módulo `node:sqlite` nativo, sem dependência de
 compilação.
 
 ```bash
-npm install
+git clone https://github.com/naghust/btc-miner-watch.git
+cd btc-miner-watch
+npm ci
 cp .env.example .env.local     # preencha a chave da pool que voce usa
 npm run dev                    # http://localhost:3000
-npm run dev:lan                # acessível na rede local
 ```
 
-Produção:
+Para acessar pela rede local durante o desenvolvimento, use `npm run dev:lan`.
+
+Para validar a instalação e iniciar em produção, execute
 
 ```bash
+node --experimental-strip-types --test test/revenueShare.test.mjs
+npm run typecheck
+npm run lint
 npm run build
 npm start
 ```
@@ -135,10 +192,11 @@ custa dinheiro justamente por não acordar ninguém.
 | `/` | F1 | Painel geral, grade de máquinas, alertas |
 | `/miners` | F2 | Tabela ordenável, filtros, ranking |
 | `/miners/[worker]` | | Ficha individual com série temporal |
-| `/wallet` | F3 | Saldo, pagamentos, contas de energia, recibos |
+| `/wallet` | F3 | Receita, repasses, projeções, pagamentos e contas de energia |
 | `/pnl` | F4 | Resultado por competência, com gráficos |
 | `/network` | F5 | Dificuldade, halving, taxas, simulador |
-| `/settings` | F6 | Energia, alertas, parâmetros por máquina |
+| `/pools` | F6 | Comparação do rendimento por pool e modo de pagamento |
+| `/settings` | F7 | Modalidades, vigências, alertas e parâmetros por máquina |
 
 ## Arquitetura
 
@@ -148,6 +206,10 @@ lib/pools/       uma interface comum e um cliente por pool (ViaBTC, AntPool),
                  com assinatura HMAC, unidades normalizadas e detecção do modo
                  de pagamento
 lib/db.ts        SQLite via node:sqlite, sem dependência externa
+lib/revenueShare.ts     vigências, repasses diários e estimativa do dia em curso
+lib/energyCredits.ts    créditos de energia por competência
+lib/receitaAcumulada.ts receita anterior ao histórico por pool
+lib/comparacaoPools.ts  rendimento observado em relação à rede
 lib/blocks.ts    blocos encontrados pela pool, identificados pelo mempool.space
 lib/energyReport.ts  competências de energia, crédito de parada, produção perdida
 lib/planilha.ts  extrato da fatura em .xlsx (exceljs)
@@ -159,9 +221,9 @@ lib/payback.ts   retorno do investimento por máquina, rateado pelo hashrate
 lib/market.ts    preço (CoinGecko) e rede (mempool.space), com cache e fallback
 ```
 
-## Limitações da API da ViaBTC que este projeto contorna
+## Observações sobre a API da ViaBTC
 
-Descobertas medindo em produção. Nenhuma está na documentação oficial.
+Os comportamentos abaixo foram observados durante a operação do coletor.
 
 **Os campos de 24h por máquina são inconsistentes.** Numa mesma leitura, uma
 máquina pode reportar dezenas de vezes o hashrate das outras. E o histórico diário
